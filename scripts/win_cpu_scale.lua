@@ -2,8 +2,8 @@
 -- 监听 mpv 当前窗口的视频区域像素高度，把高度通过 user-data 传给
 -- MEMC_MVU_LQ_CPU_SCALE.vpy（按窗口尺寸做 CPU 缩放 + MVU 补帧）。
 -- 放置位置：mpv 配置目录下 scripts/win_cpu_scale.lua（mpv 会自动加载）
--- 对应 vf 必须带标签 @cpuwin，例如：
---   vf=@cpuwin:vapoursynth="~~/vs/MEMC_MVU_LQ_CPU_SCALE.vpy":1:16:1080
+-- 对应 vf 必须带标签 @cpuwin，并在后面挂一个 setsar=1 清掉 VapourSynth 继承的原 PAR：
+--   vf=@cpuwin:vapoursynth="~~/vs/MEMC_MVU_LQ_CPU_SCALE.vpy":1:16:1080,@cpuaspect:lavfi=[setsar=1]
 
 local VPY_REL_PATH = "vs/MEMC_MVU_LQ_CPU_SCALE.vpy"
 local VF_LABEL = "cpuwin"
@@ -66,11 +66,13 @@ local function apply_window_height()
     local ok = mp.commandv("vf", "add", vf_spec)
     if ok then
         last_target_h = target_h
-        mp.msg.verbose(string.format(
+        mp.msg.info(string.format(
             "win_cpu_scale: window=%dx%d video=%dx%d target_h=%d",
             win_w, win_h, video_w, video_h, target_h))
+        mp.osd_message(string.format("CPU缩放目标高度: %d", target_h), 1)
     else
-        mp.msg.error("win_cpu_scale: 替换 VapourSynth 滤镜失败: " .. vf_spec)
+        mp.msg.error("win_cpu_scale: 更新滤镜失败: " .. vf_spec)
+        mp.osd_message("win_cpu_scale: 滤镜更新失败，查看 mpv.log", 3)
     end
 end
 
