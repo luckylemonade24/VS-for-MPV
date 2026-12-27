@@ -1,10 +1,12 @@
 ### MEMC_MVU_LQ_CPU_SCALE（合并独立脚本）
 ### CPU 侧统一缩放 + mvutensils LQ 补帧，单 VapourSynth 滤镜
 ### 规则：
-###   源高度 > 目标高度：先 CPU Spline36 降分辨率 → MVU 补帧
-###   源高度 < 目标高度：先原生分辨率 MVU 补帧 → CPU Lanczos(3 taps) 放大
-###   源高度 = 目标高度：直接 MVU 补帧
+###   源显示高度 > 目标高度：先 CPU Spline36 降分辨率 → MVU 补帧
+###   源显示高度 < 目标高度：先原生分辨率 MVU 补帧 → CPU Lanczos(3 taps) 放大
+###   源显示高度 = 目标高度：直接 MVU 补帧
 ### 缩放算法区分方向：放大偏锐（Lanczos 3），缩小偏稳（Spline36，减少振铃）
+### 使用 video_in_dw/dh 修正非方形像素（DVD/Anamorphic）：脚本输出方形像素的目标显示尺寸，
+### 再由 mpv 的 format:dar=<源DAR> 覆盖 PAR，保证 GPU 最终 1:1 显示，不再让 HQ 缩放器二次放大
 ### 目标高度优先级：
 ###   1) TARGET_H > 0：手动强制
 ###   2) user_data：由 win_cpu_scale.lua 传入当前窗口视频区域高度（像素）
@@ -28,10 +30,38 @@ BLK          = 32     # Analyse 块大小
 OVL          = 8      # 块重叠，0 = 关；上限自动夹到 BLK//2
 #############################
 
+def get_par_scale():
+    """mpv 的 VapourSynth 输出会保留输入 PAR；用 video_in_dw/dh 拆出被 PAR 修正的轴。
+    mpv 的 dsize 只会在 p_w > p_h 时拉宽，或在 p_h > p_w 时拉高，所以这里取变化较大的轴。"""
+    try:
+        sw = float(video_in.width)
+        sh = float(video_in.height)
+        dw = float(globals().get("video_in_dw", sw))
+        dh = float(globals().get("video_in_dh", sh))
+    except Exception:
+        return 1.0, 1.0
+    if sw <= 0 or sh <= 0 or dw <= 0 or dh <= 0:
+        return 1.0, 1.0
+    dx = dw - sw
+    dy = dh - sh
+    if abs(dx) > abs(dy) and dx > 0:
+        return dw / sw, 1.0
+    if abs(dy) > abs(dx) and dy > 0:
+        return 1.0, dh / sh
+    return 1.0, 1.0
+
+PAR_X, PAR_Y = get_par_scale()
+SRC_DISP_H = video_in.height * PAR_Y
+
 def resize_to_height(src, target_h):
-    if not target_h or src.height == target_h:
+    # target_h 是窗口视频区域的显示高度，不是存储像素高度
+    src_disp_h = src.height * PAR_Y
+    if not target_h or abs(src_disp_h - target_h) < 0.5:
         return src
-    w = round(src.width * target_h / src.height)
+    src_disp_w = src.width * PAR_X
+    dar = src_disp_w / src_disp_h
+    # 输出方形像素帧：宽高就是最终显示尺寸；mpv 侧由 format:dar=<源DAR> 清掉原 PAR
+    w = round(target_h * dar)
     h = target_h
     if src.format.subsampling_w:
         w -= w % 2
@@ -39,7 +69,7 @@ def resize_to_height(src, target_h):
         h -= h % 2
     # 放大：Lanczos(3 taps)，比 Bicubic 锐，接近 HQ 的锐度取向；
     # 缩小：Spline36，比 Lanczos 振铃少，避免缩放后线条发虚/发白。
-    if target_h > src.height:
+    if target_h > src_disp_h:
         return core.resize.Lanczos(
             src,
             width=w,
@@ -90,9 +120,9 @@ else:
     if clip.format.id not in mvu_ok:
         clip = core.resize.Bilinear(clip, format=vs.YUV420P10)
 
-    # 2. 高分辨率：先降；低分辨率：不放大，留到补帧后再放大
-    need_post_upscale = bool(target_h and clip.height < target_h)
-    if target_h and clip.height > target_h:
+    # 2. 按显示高度判断：高分先降；低分不提前放大，留到补帧后再放大
+    need_post_upscale = bool(target_h and SRC_DISP_H < target_h - 0.5)
+    if target_h and SRC_DISP_H > target_h + 0.5:
         clip = resize_to_height(clip, target_h)
 
     # 3. 精确帧率
