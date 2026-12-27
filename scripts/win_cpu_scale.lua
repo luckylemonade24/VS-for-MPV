@@ -84,12 +84,14 @@ local function schedule_update(delay)
     resize_timer = mp.add_timeout(delay or DEBOUNCE_SECONDS, apply_window_height)
 end
 
--- osd-width / osd-height 是窗口实际像素尺寸，不能从 VapourSynth 里直接读，
--- 但 Lua 侧可以监听；窗口拖动过程中防抖，停下来后再重建滤镜链。
-mp.observe_property("osd-width", "native", function() schedule_update() end)
-mp.observe_property("osd-height", "native", function() schedule_update() end)
+-- 监听 osd-dimensions 而不是只监听窗口宽高：换集时窗口大小可能不变，
+-- 但视频宽高比变化会让上下/左右边距变化，视频区高度就变了。
+mp.observe_property("osd-dimensions", "native", function() schedule_update() end)
 mp.observe_property("vo-configured", "native", function() schedule_update(0) end)
-mp.register_event("file-loaded", function() schedule_update(0) end)
+mp.register_event("file-loaded", function()
+    last_target_h = -1
+    schedule_update(0)
+end)
 
 -- 启动时尝试一次
 schedule_update(0)
